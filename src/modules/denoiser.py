@@ -4,7 +4,8 @@ import torch.nn.functional as Funct
 
 from .. import features
 
-from .conv_block.signal_processor import SignalProcessor  
+from .conv_block.signal_processor import SignalProcessor
+from .conv_block.feature_reorientation import FeatureReorientation
 from .clean_speech.speech_estimator import SpeechEstimator
 from .subband.mask_estimator import MagnitudeMaskEstimator
 
@@ -22,7 +23,10 @@ class Denoiser(nn.Module):
         
         # TODO: channelwise feature reorientation
 
-        self.stage1_features = SignalProcessor()  
+        self.num_subband_chunks = 130 # B from the feature reorientation paper (Align-UCLNet: Towards Low Complexity...)
+        self.sampling_coefficient = 5 # y from the feature reorientation paper
+
+        self.stage1_features = SignalProcessor(input_channels=self.sampling_coefficient)  
         self.mag_mask_estimator = MagnitudeMaskEstimator()
         self.speech_estimator = SpeechEstimator(alpha=alpha)
 
@@ -34,27 +38,41 @@ class Denoiser(nn.Module):
         
         real_comp, imag_comp, magnitude_comp, phase_comp = features.power_law_compression(x_real, x_imag, alpha=self.alpha)
 
-        # store original frequency resolution (257) and time frames (T)
-        B, F_orig, T_orig = magnitude_comp.shape
+        print(f"{magnitude_comp.shape=}")
 
         # TODO: implement reorientation of features
-        # x = FeatureReorientation(real_comp, imag_comp, magnitude_comp, phase_comp)
+
+        # squeeze() to remove the extra channel dimension of size 1 before reorientating
+        reorientator = FeatureReorientation(magnitude_comp.squeeze(), self.num_subband_chunks, self.sampling_coefficient)
+        reoriented = reorientator.forward()
+
+        # Current shape is C, F, T
+        _, F_orig, T_orig = reoriented.shape
+        
+        print(f"{reoriented.shape=}")
 
         # input to conv is 4D [batch, channels, freq_bins, time]
-        x_in = magnitude_comp.unsqueeze(1)  # add channel dimension for conv layers
-        
+        x_in = reoriented.unsqueeze(0)  # add batch dimension for conv layers
+        print(f"{x_in.shape=}")
         # shape remains [batch, channels, freq_bins, time]
         x_features = self.stage1_features(x_in)
-
+        print("abc")
+        print(f"{x_features.shape=}")
         _, C, F_p, T_p = x_features.shape
-        x_reshaped = x_features.reshape(B, C, -1)
-
+        x_reshaped = x_features.reshape(1, C, -1)
+        print(f"{x_reshaped.shape=}")
         # B, C, F, T = x_features.shape
         # x_reshaped = x_features.reshape(B, C, F*T)  # reshape to [batch, channels, freq_bins * time]
-
+        
         mask = self.mag_mask_estimator(x_reshaped)
+        print(f"{mask.shape=}")
         # mask = mask.reshape(B, 1, F, T)  # reshape back to [batch, channels, freq_bins, time], freq ~32 
-        mask = mask.reshape(B, F_orig, F_p, T_p)
+
+    
+        """Getting stuck here - not really sure what the shape is supposed to look like"""
+        mask = mask.reshape(1, F_orig, F_p, T_p)
+
+
 
         # average the 'pooled frequency' dimension (F_p=32) - [B, 257, 1, T_p]
         mask = torch.mean(mask, dim=2, keepdim=True)
@@ -80,7 +98,7 @@ class Denoiser(nn.Module):
         clean_complex = self.speech_estimator(concat_Y)
 
         # apply power law compressed features to speech estimator -> real_mag_mask, noisy_phase, noisy_signal_real, noisy_signal_imag, magnitude_comp
-        S_hat = features.clean_speech_processing(clean_complex, magnitude_comp, phase_comp)
+        S_hat = features.clean_speech_processing(clean_complex, reoriented, phase_comp)
         
         # apply power law decompression to the output of the speech estimator
         S_final = features.power_law_decompression(S_hat, alpha=self.alpha)

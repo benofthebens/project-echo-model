@@ -3,6 +3,7 @@ import torchaudio
 import torchaudio.transforms as T
 import torchaudio.functional as F
 from src.modules.denoiser import Denoiser
+import time
 
 from audio_utils import load_audio, save_audio, TARGET_SR
 
@@ -15,7 +16,7 @@ def run_inference(input_path, output_path):
     # load denoiser model
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = Denoiser(alpha=0.3).to(device)
-    model.load_state_dict(torch.load("models/denoiser.pth", map_location=device))
+    #model.load_state_dict(torch.load("models/denoiser.pth", map_location=device))
     model.eval()
 
     # load audio file - waveform shape: [channels, samples]
@@ -52,8 +53,12 @@ if __name__ == "__main__":
 
     INPUT_FILE = "data/noisy_testset_wav/p232_254.wav"
     OUTPUT_FILE = "data/denoised/denoised_p232_254.wav"
-    
-    try:
+    start = time.perf_counter()
+    # Temporarily took it out of the try-except block so I can see errors properly
+    run_inference(INPUT_FILE, OUTPUT_FILE)
+    """try:
         run_inference(INPUT_FILE, OUTPUT_FILE)
     except Exception as e:
-        print(f"> inference failed: {e}")
+        print(f"> inference failed: {e}")"""
+    finish = time.perf_counter()
+    print(f"Time taken: {finish - start}")
